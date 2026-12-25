@@ -45,6 +45,14 @@ class CoverService {
     );
   }
 
+  static Future<void> preloadPdfCovers(Iterable<Book> books) async {
+    for (final book in books) {
+      if (book.format == 'pdf') {
+        await getCover(book);
+      }
+    }
+  }
+
   /// Waits for any in-flight cover extraction for [path] to finish and removes
   /// its cached cover image if present.
   static Future<void> releaseAndDeleteCache(String path) async {
@@ -74,8 +82,13 @@ class CoverService {
 
       final dir = await _getCacheDir();
       final cacheFile = File(p.join(dir.path, '${_hashPath(book.path)}.png'));
-      if (cacheFile.existsSync() && cacheFile.lengthSync() > 0) {
-        return cacheFile;
+      if (cacheFile.existsSync()) {
+        if (cacheFile.lengthSync() > 0 &&
+            await _isValidImage(await cacheFile.readAsBytes())) {
+          return cacheFile;
+        }
+        debugPrint('Discarding invalid cached cover: ${cacheFile.path}');
+        await cacheFile.delete();
       }
 
       Uint8List? bytes;
@@ -92,15 +105,40 @@ class CoverService {
       }
 
       if (bytes == null || bytes.isEmpty) {
-        _noCover.add(book.path);
+        if (book.format != 'pdf') _noCover.add(book.path);
+        return null;
+      }
+      if (!await _isValidImage(bytes)) {
+        debugPrint('Generated cover is not a decodable image: ${book.path}');
+        if (book.format != 'pdf') _noCover.add(book.path);
         return null;
       }
 
-      await cacheFile.writeAsBytes(bytes, flush: true);
+      final temporary = File('${cacheFile.path}.tmp');
+      await temporary.writeAsBytes(bytes, flush: true);
+      await temporary.rename(cacheFile.path);
       return cacheFile;
-    } catch (_) {
-      _noCover.add(book.path);
+    } catch (error, stackTrace) {
+      debugPrint('Failed to generate cover for ${book.path}: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      if (book.format != 'pdf') _noCover.add(book.path);
       return null;
+    }
+  }
+
+  static Future<bool> _isValidImage(Uint8List bytes) async {
+    ui.Codec? codec;
+    ui.FrameInfo? frame;
+    try {
+      codec = await ui.instantiateImageCodec(bytes);
+      frame = await codec.getNextFrame();
+      return frame.image.width > 0 && frame.image.height > 0;
+    } catch (error) {
+      debugPrint('Cover image validation failed: $error');
+      return false;
+    } finally {
+      frame?.image.dispose();
+      codec?.dispose();
     }
   }
 
@@ -111,7 +149,8 @@ class CoverService {
     try {
       doc = await PdfDocument.openFile(path);
       if (doc.pages.isEmpty) return null;
-      final page = doc.pages.first;
+      final page = await doc.pages.first.ensureLoaded();
+      if (page.width <= 0 || page.height <= 0) return null;
       const targetWidth = 360;
       final targetHeight =
           (targetWidth * page.height / page.width).round().clamp(120, 900);
@@ -122,12 +161,17 @@ class CoverService {
         fullWidth: targetWidth.toDouble(),
         fullHeight: targetHeight.toDouble(),
       );
-      if (pdfImage == null) return null;
+      if (pdfImage == null) {
+        debugPrint('PDF cover render returned no image: $path');
+        return null;
+      }
       uiImage = await pdfImage.createImage();
       final data = await uiImage.toByteData(format: ui.ImageByteFormat.png);
-      return data?.buffer.asUint8List();
-    } catch (_) {
-      return null;
+      if (data == null) {
+        debugPrint('PDF cover image could not be encoded: $path');
+        return null;
+      }
+      return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
     } finally {
       uiImage?.dispose();
       pdfImage?.dispose();
@@ -151,8 +195,8 @@ Uint8List? _extractEpubCover(String path) {
 
     final container = findEntry('META-INF/container.xml');
     if (container != null) {
-      final containerDoc =
-          XmlDocument.parse(utf8.decode(container.content as List<int>, allowMalformed: true));
+      final containerDoc = XmlDocument.parse(
+          utf8.decode(container.content as List<int>, allowMalformed: true));
       final opfPath = containerDoc.descendants
           .whereType<XmlElement>()
           .firstWhere((e) => e.name.local == 'rootfile')
@@ -162,8 +206,10 @@ Uint8List? _extractEpubCover(String path) {
         if (opfEntry != null) {
           final opfDoc = XmlDocument.parse(
               utf8.decode(opfEntry.content as List<int>, allowMalformed: true));
-          final items =
-              opfDoc.descendants.whereType<XmlElement>().where((e) => e.name.local == 'item').toList();
+          final items = opfDoc.descendants
+              .whereType<XmlElement>()
+              .where((e) => e.name.local == 'item')
+              .toList();
 
           String? coverHref;
           // 1. EPUB3 properties="cover-image"
@@ -196,10 +242,11 @@ Uint8List? _extractEpubCover(String path) {
           }
 
           if (coverHref != null) {
-            final full = p.posix.join(p.posix.dirname(opfPath), Uri.decodeFull(coverHref));
+            final full = p.posix
+                .join(p.posix.dirname(opfPath), Uri.decodeFull(coverHref));
             final img = findEntry(full);
-            if (img != null && img.content is List<int>) {
-              return Uint8List.fromList(img.content as List<int>);
+            if (img != null) {
+              return Uint8List.fromList(img.content);
             }
           }
         }
@@ -221,7 +268,8 @@ Uint8List? _extractEpubCover(String path) {
 
 Uint8List? _extractFb2Cover(String path) {
   try {
-    final xmlStr = utf8.decode(File(path).readAsBytesSync(), allowMalformed: true);
+    final xmlStr =
+        utf8.decode(File(path).readAsBytesSync(), allowMalformed: true);
     final doc = XmlDocument.parse(xmlStr);
 
     String? coverId;
@@ -244,11 +292,13 @@ Uint8List? _extractFb2Cover(String path) {
       }
     }
 
-    final binaries =
-        doc.descendants.whereType<XmlElement>().where((e) => e.name.local == 'binary');
+    final binaries = doc.descendants
+        .whereType<XmlElement>()
+        .where((e) => e.name.local == 'binary');
     XmlElement? target;
     if (coverId != null) {
-      target = binaries.where((b) => b.getAttribute('id') == coverId).firstOrNull;
+      target =
+          binaries.where((b) => b.getAttribute('id') == coverId).firstOrNull;
     }
     target ??= binaries.firstOrNull;
     if (target == null) return null;

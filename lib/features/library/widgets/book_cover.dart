@@ -94,7 +94,11 @@ class _BookCoverState extends State<BookCover> {
               Image.file(
                 file,
                 fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => _proceduralCover(pal, compact),
+                errorBuilder: (_, error, stackTrace) {
+                  debugPrint('Failed to display cover ${file.path}: $error');
+                  debugPrintStack(stackTrace: stackTrace);
+                  return _proceduralCover(pal, compact);
+                },
               ),
             );
           }
