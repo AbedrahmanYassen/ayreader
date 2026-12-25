@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import '../../../services/cover_service.dart';
 import '../models/book.dart';
 import '../models/store_state.dart';
 
@@ -69,6 +70,43 @@ class Store extends Notifier<StoreState> {
     save();
   }
 
+  Future<({int deleted, List<String> failed})> deleteBooksFromDevice(
+    Iterable<Book> booksToDelete,
+  ) async {
+    final targets = booksToDelete.toList();
+    if (targets.isEmpty) return (deleted: 0, failed: <String>[]);
+
+    final removed = <Book>{};
+    final failed = <String>[];
+
+    for (final book in targets) {
+      try {
+        await CoverService.releaseAndDeleteCache(book.path);
+        final file = File(book.path);
+        if (file.existsSync()) {
+          try {
+            await file.delete();
+          } catch (_) {
+            await Future<void>.delayed(const Duration(milliseconds: 150));
+            await file.delete();
+          }
+        }
+        removed.add(book);
+      } catch (_) {
+        failed.add(book.title);
+      }
+    }
+
+    if (removed.isNotEmpty) {
+      state = state.copyWith(
+        books: state.books.where((b) => !removed.contains(b)).toList(),
+      );
+      save();
+    }
+
+    return (deleted: removed.length, failed: failed);
+  }
+
   void addCollection(String name) {
     if (name.isEmpty || state.collections.contains(name)) return;
     state = state.copyWith(
@@ -86,8 +124,18 @@ class Store extends Notifier<StoreState> {
     r'$recycle.bin',
     'system volume information',
     'windows',
+    'program files',
+    'program files (x86)',
+    'programdata',
+    'appdata',
     'node_modules',
+    'site-packages',
+    'mpl-data',
     '.git',
+    '.venv',
+    '.dart_tool',
+    '.pub-cache',
+    '.gradle',
   };
 
   bool _isIgnoredPath(String filePath) {

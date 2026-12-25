@@ -197,37 +197,52 @@ class AiTitleService {
     }
   }
 
-  /// Extracts the first ~900 characters of text from the book's opening pages.
+  static String _formatIntroLines(Iterable<String> rawChunks) {
+    final lines = <String>[];
+    var totalLen = 0;
+    for (final chunk in rawChunks) {
+      for (final rawLine in chunk.split(RegExp(r'\r?\n'))) {
+        final line = rawLine.replaceAll(RegExp(r'[ \t]+'), ' ').trim();
+        if (line.isEmpty) continue;
+        // Skip common arXiv / page-number watermarks at the very top
+        if (RegExp(r'^arXiv:\S+', caseSensitive: false).hasMatch(line)) {
+          continue;
+        }
+        if (RegExp(r'^\d{1,3}$').hasMatch(line)) continue;
+        if (lines.length >= 10 || (lines.length >= 3 && totalLen + line.length > 480)) {
+          return lines.join('\n');
+        }
+        lines.add(line);
+        totalLen += line.length + 1;
+      }
+    }
+    return lines.join('\n');
+  }
+
+  /// Extracts the opening lines of text from the book's first page(s).
   static Future<String> extractIntroSnippet(Book book) async {
     try {
       if (book.format == 'pdf') {
         PdfDocument? doc;
         try {
           doc = await PdfDocument.openFile(book.path);
-          final buf = StringBuffer();
+          final chunks = <String>[];
           final maxPages = doc.pages.length < 2 ? doc.pages.length : 2;
           for (var i = 0; i < maxPages; i++) {
             final page = doc.pages[i];
             final raw = await page.loadText();
             if (raw != null && raw.fullText.trim().isNotEmpty) {
-              buf.writeln(raw.fullText.trim());
+              chunks.add(raw.fullText);
             }
-            if (buf.length >= 900) break;
+            if (chunks.join('\n').length >= 600) break;
           }
-          final text = buf.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
-          return text.length > 900 ? text.substring(0, 900) : text;
+          return _formatIntroLines(chunks);
         } finally {
           await doc?.dispose();
         }
       } else {
         final doc = await compute(loadDoc, book.path);
-        final buf = StringBuffer();
-        for (final para in doc.paragraphs.take(12)) {
-          buf.writeln(para);
-          if (buf.length >= 900) break;
-        }
-        final text = buf.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
-        return text.length > 900 ? text.substring(0, 900) : text;
+        return _formatIntroLines(doc.paragraphs.take(12));
       }
     } catch (_) {
       return '';
@@ -333,16 +348,19 @@ class AiTitleService {
         {
           'role': 'system',
           'content':
-              'You are a book librarian. Given a raw filename and the opening text of a document, '
-                  'reply with ONLY the clean, accurate book title. No quotes, no explanation.',
+              'You are a librarian extracting document titles. '
+                  'Given a filename and the first lines of a book or academic paper, '
+                  'return ONLY the exact main title (usually the first 1-3 lines before authors, affiliations, or abstract). '
+                  'Never return author names, institutions, or lists of keywords/models from the body. '
+                  'Reply with ONLY the clean title, no quotes or explanation.',
         },
         {
           'role': 'user',
-          'content': 'Filename: $rawFilename\nOpening text: $excerpt',
+          'content': 'Filename: $rawFilename\n\nFirst lines:\n$excerpt',
         },
       ],
-      'temperature': 0.1,
-      'max_tokens': 48,
+      'temperature': 0.05,
+      'max_tokens': 64,
     }));
 
     final res = await req.close();

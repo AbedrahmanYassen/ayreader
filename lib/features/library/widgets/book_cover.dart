@@ -1,6 +1,5 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:pdfrx/pdfrx.dart';
 import '../../../services/cover_service.dart';
 import '../models/book.dart';
 
@@ -54,11 +53,7 @@ class _BookCoverState extends State<BookCover> {
   }
 
   void _initCover() {
-    if (widget.book.format != 'pdf') {
-      _coverFuture = CoverService.getCover(widget.book);
-    } else {
-      _coverFuture = null;
-    }
+    _coverFuture = CoverService.getCover(widget.book);
   }
 
   _CoverPalette get _palette {
@@ -89,48 +84,23 @@ class _BookCoverState extends State<BookCover> {
         ],
       ),
       clipBehavior: Clip.antiAlias,
-      child: widget.book.format == 'pdf'
-          ? _pdfFirstPageCover(pal, compact)
-          : FutureBuilder<File?>(
-              future: _coverFuture,
-              builder: (context, snap) {
-                final file = snap.data;
-                if (file != null) {
-                  return _imageOverlay(
-                    compact,
-                    Image.file(
-                      file,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, __, ___) =>
-                          _proceduralCover(pal, compact),
-                    ),
-                  );
-                }
-                return _proceduralCover(pal, compact);
-              },
-            ),
-    );
-  }
-
-  Widget _pdfFirstPageCover(_CoverPalette pal, bool compact) {
-    return PdfDocumentViewBuilder.file(
-      widget.book.path,
-      builder: (context, document) {
-        if (document == null || document.pages.isEmpty) {
+      child: FutureBuilder<File?>(
+        future: _coverFuture,
+        builder: (context, snap) {
+          final file = snap.data;
+          if (file != null) {
+            return _imageOverlay(
+              compact,
+              Image.file(
+                file,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => _proceduralCover(pal, compact),
+              ),
+            );
+          }
           return _proceduralCover(pal, compact);
-        }
-        return _imageOverlay(
-          compact,
-          ColoredBox(
-            color: Colors.white,
-            child: PdfPageView(
-              document: document,
-              pageNumber: 1,
-              alignment: Alignment.center,
-            ),
-          ),
-        );
-      },
+        },
+      ),
     );
   }
 
