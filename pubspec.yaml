@@ -1,0 +1,19 @@
+name: ayreader
+description: AYReader desktop ebook reader
+publish_to: none
+version: 1.0.0+1
+environment:
+  sdk: ^3.6.0
+dependencies:
+  flutter: {sdk: flutter}
+  archive: ^4.0.7
+  file_selector: ^1.0.3
+  html: ^0.15.4
+  path: ^1.9.0
+  path_provider: ^2.1.4
+  pdfrx: ^2.0.0
+  scrollable_positioned_list: ^0.3.8
+  xml: ^6.5.0
+flutter:
+  uses-material-design: true
+  assets: [assets/logo.png]
