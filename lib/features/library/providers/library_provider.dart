@@ -22,11 +22,18 @@ class Store extends Notifier<StoreState> {
     if (!_file.existsSync()) return;
     try {
       final j = jsonDecode(_file.readAsStringSync());
+      final loadedBooks = [
+        for (final b in j['books'])
+          if (!_isIgnoredPath(b['path'] as String? ?? '')) Book(Map.from(b))
+      ];
       state = StoreState(
-        books: [for (final b in j['books']) Book(Map.from(b))],
+        books: loadedBooks,
         settings: Map<String, dynamic>.from(j['settings'] ?? const {}),
         collections: List<String>.from(j['collections'] ?? const []),
       );
+      if (loadedBooks.length != (j['books'] as List).length) {
+        save(notify: false);
+      }
     } catch (_) {
       _file.copySync('${_file.path}.broken');
     }
@@ -47,6 +54,7 @@ class Store extends Notifier<StoreState> {
     final known = {for (final b in state.books) b.path.toLowerCase()};
     final books = List<Book>.of(state.books);
     for (final path in paths) {
+      if (_isIgnoredPath(path)) continue;
       final b = Book({'path': path});
       if (formats.contains(b.format) && known.add(path.toLowerCase())) {
         books.add(b);
@@ -68,10 +76,26 @@ class Store extends Notifier<StoreState> {
     save();
   }
 
-  void setSetting(String key, dynamic value) {
+  void setSetting(String key, dynamic value, {bool notify = false}) {
     state = state.copyWith(
         settings: Map<String, dynamic>.of(state.settings)..[key] = value);
-    save(notify: false);
+    save(notify: notify);
+  }
+
+  static const _ignoredSegments = {
+    r'$recycle.bin',
+    'system volume information',
+    'windows',
+    'node_modules',
+    '.git',
+  };
+
+  bool _isIgnoredPath(String filePath) {
+    final lower = filePath.toLowerCase();
+    for (final seg in _ignoredSegments) {
+      if (lower.contains('\\$seg\\') || lower.contains('/$seg/')) return true;
+    }
+    return false;
   }
 
   Future<void> scan(String dirPath) async {
@@ -79,7 +103,7 @@ class Store extends Notifier<StoreState> {
       final found = await Directory(dirPath)
           .list(recursive: true, followLinks: false)
           .handleError((_) {})
-          .where((e) => e is File)
+          .where((e) => e is File && !_isIgnoredPath(e.path))
           .map((e) => e.path)
           .toList();
       add(found);
