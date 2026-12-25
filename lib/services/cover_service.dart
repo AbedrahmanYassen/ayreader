@@ -45,6 +45,25 @@ class CoverService {
     );
   }
 
+  /// Waits for any in-flight cover extraction for [path] to finish and removes
+  /// its cached cover image if present.
+  static Future<void> releaseAndDeleteCache(String path) async {
+    final pending = _inFlight[path];
+    if (pending != null) {
+      try {
+        await pending;
+      } catch (_) {}
+    }
+    _noCover.remove(path);
+    try {
+      final dir = await _getCacheDir();
+      final cacheFile = File(p.join(dir.path, '${_hashPath(path)}.png'));
+      if (cacheFile.existsSync()) {
+        await cacheFile.delete();
+      }
+    } catch (_) {}
+  }
+
   static Future<File?> _resolveCover(Book book) async {
     try {
       final source = File(book.path);

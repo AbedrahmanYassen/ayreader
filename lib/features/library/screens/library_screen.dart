@@ -23,6 +23,56 @@ class LibraryScreen extends ConsumerStatefulWidget {
 }
 
 class _LibraryState extends ConsumerState<LibraryScreen> {
+  bool _selectionMode = false;
+  final Set<String> _selectedPaths = {};
+
+  void _toggleSelection(Book b) {
+    setState(() {
+      if (!_selectedPaths.remove(b.path)) {
+        _selectedPaths.add(b.path);
+      }
+      _selectionMode = _selectedPaths.isNotEmpty;
+    });
+  }
+
+  void _enterSelectionMode() => setState(() => _selectionMode = true);
+
+  void _exitSelectionMode() => setState(() {
+        _selectionMode = false;
+        _selectedPaths.clear();
+      });
+
+  Future<void> _deleteBooksFromDevice(List<Book> targets) async {
+    if (targets.isEmpty) return;
+    final confirmed = await confirmDeleteFromDevice(
+      context,
+      titles: [for (final b in targets) b.title],
+      singleFilePath: targets.length == 1 ? targets.first.path : null,
+    );
+    if (!confirmed || !mounted) return;
+
+    final result = await ref
+        .read(storeProvider.notifier)
+        .deleteBooksFromDevice(targets);
+    if (!mounted) return;
+
+    setState(() {
+      for (final b in targets) {
+        _selectedPaths.remove(b.path);
+      }
+      if (_selectedPaths.isEmpty) {
+        _selectionMode = false;
+      }
+    });
+
+    final msg = result.failed.isEmpty
+        ? (result.deleted == 1
+            ? 'Deleted "${targets.first.title}" from device'
+            : 'Deleted ${result.deleted} files from device')
+        : 'Deleted ${result.deleted} file(s); failed to delete: ${result.failed.join(', ')}';
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
   @override
   void initState() {
     super.initState();
@@ -135,6 +185,9 @@ class _LibraryState extends ConsumerState<LibraryScreen> {
           if (v == 'remove') {
             store.removeBook(b);
             return;
+          } else if (v == 'delete_device') {
+            await _deleteBooksFromDevice([b]);
+            return;
           } else if (v == 'ai_title') {
             await _generateSingleAiTitle(b);
             return;
@@ -196,6 +249,16 @@ class _LibraryState extends ConsumerState<LibraryScreen> {
           const PopupMenuItem(
             value: 'remove',
             child: Text('Remove from library'),
+          ),
+          const PopupMenuItem(
+            value: 'delete_device',
+            child: Row(
+              children: [
+                Icon(Icons.delete_outline_rounded, size: 16),
+                SizedBox(width: 8),
+                Text('Delete from device'),
+              ],
+            ),
           ),
         ],
       );
@@ -527,7 +590,7 @@ class _LibraryState extends ConsumerState<LibraryScreen> {
           padding: const EdgeInsets.fromLTRB(24, 20, 24, 14),
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final compact = constraints.maxWidth < 820;
+              final compact = constraints.maxWidth < 960;
               final headerTitle = Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -615,6 +678,19 @@ class _LibraryState extends ConsumerState<LibraryScreen> {
                         size: 18),
                     label: const Text('Folder'),
                   ),
+                  if (books.isNotEmpty)
+                    OutlinedButton.icon(
+                      onPressed: _selectionMode
+                          ? _exitSelectionMode
+                          : _enterSelectionMode,
+                      icon: Icon(
+                        _selectionMode
+                            ? Icons.close_rounded
+                            : Icons.checklist_rounded,
+                        size: 18,
+                      ),
+                      label: Text(_selectionMode ? 'Cancel' : 'Select'),
+                    ),
                 ],
               );
 
@@ -633,16 +709,48 @@ class _LibraryState extends ConsumerState<LibraryScreen> {
               return Row(
                 children: [
                   headerTitle,
-                  const Spacer(),
+                  const SizedBox(width: 16),
                   search,
                   const SizedBox(width: 10),
-                  controls,
+                  Flexible(
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: controls,
+                    ),
+                  ),
                 ],
               );
             },
           ),
         ),
-        if (continueBook != null)
+        if (_selectionMode)
+          _SelectionActionBar(
+            selectedCount: books
+                .where((b) => _selectedPaths.contains(b.path))
+                .length,
+            totalCount: books.length,
+            onSelectAll: () => setState(() {
+              final allSelected =
+                  books.every((b) => _selectedPaths.contains(b.path));
+              if (allSelected) {
+                for (final b in books) {
+                  _selectedPaths.remove(b.path);
+                }
+              } else {
+                for (final b in books) {
+                  _selectedPaths.add(b.path);
+                }
+              }
+            }),
+            onDeleteSelected: () {
+              final selectedBooks = books
+                  .where((b) => _selectedPaths.contains(b.path))
+                  .toList();
+              _deleteBooksFromDevice(selectedBooks);
+            },
+            onCancel: _exitSelectionMode,
+          ),
+        if (continueBook != null && !_selectionMode)
           ContinueReadingBanner(
             book: continueBook,
             onResume: () => open(continueBook),
@@ -664,6 +772,10 @@ class _LibraryState extends ConsumerState<LibraryScreen> {
                           book: b,
                           onOpen: () => open(b),
                           menuBuilder: (_) => bookMenu(b),
+                          onDelete: () => _deleteBooksFromDevice([b]),
+                          isSelected: _selectedPaths.contains(b.path),
+                          selectionMode: _selectionMode,
+                          onToggleSelect: () => _toggleSelection(b),
                         );
                       },
                     )
@@ -683,6 +795,10 @@ class _LibraryState extends ConsumerState<LibraryScreen> {
                           book: b,
                           onOpen: () => open(b),
                           menuBuilder: (_) => bookMenu(b),
+                          onDelete: () => _deleteBooksFromDevice([b]),
+                          isSelected: _selectedPaths.contains(b.path),
+                          selectionMode: _selectionMode,
+                          onToggleSelect: () => _toggleSelection(b),
                         );
                       },
                     ),
@@ -946,6 +1062,90 @@ class _EmptyLibraryState extends StatelessWidget {
             ],
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _SelectionActionBar extends StatelessWidget {
+  const _SelectionActionBar({
+    required this.selectedCount,
+    required this.totalCount,
+    required this.onSelectAll,
+    required this.onDeleteSelected,
+    required this.onCancel,
+  });
+
+  final int selectedCount;
+  final int totalCount;
+  final VoidCallback onSelectAll;
+  final VoidCallback onDeleteSelected;
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AppPalette.of(context);
+    final errorColor = Theme.of(context).colorScheme.error;
+    final allSelected = totalCount > 0 && selectedCount == totalCount;
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      decoration: BoxDecoration(
+        color: p.surfaceElevated,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: p.accent.withAlpha(120)),
+      ),
+      child: Wrap(
+        spacing: 12,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        alignment: WrapAlignment.spaceBetween,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.checklist_rounded, size: 18, color: p.accent),
+              const SizedBox(width: 8),
+              Text(
+                '$selectedCount selected',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: p.textPrimary,
+                ),
+              ),
+              const SizedBox(width: 12),
+              TextButton(
+                onPressed: onSelectAll,
+                child: Text(allSelected ? 'Deselect all' : 'Select all'),
+              ),
+            ],
+          ),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextButton(
+                onPressed: onCancel,
+                child: const Text('Done'),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: errorColor,
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: selectedCount > 0 ? onDeleteSelected : null,
+                icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                label: Text(
+                  selectedCount > 0
+                      ? 'Delete from device ($selectedCount)'
+                      : 'Delete from device',
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
