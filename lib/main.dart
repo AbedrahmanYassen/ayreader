@@ -8,7 +8,7 @@ import 'features/library/screens/library_screen.dart';
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
-  pdfrxFlutterInitialize();
+  await pdfrxFlutterInitialize();
   final initialFilePath =
       args.where((a) => a.isNotEmpty && File(a).existsSync()).firstOrNull;
   runApp(ProviderScope(child: AyReaderApp(initialFilePath: initialFilePath)));

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -35,6 +36,7 @@ class Store extends Notifier<StoreState> {
       if (loadedBooks.length != (j['books'] as List).length) {
         save(notify: false);
       }
+      unawaited(CoverService.preloadPdfCovers(loadedBooks));
     } catch (_) {
       _file.copySync('${_file.path}.broken');
     }
@@ -54,15 +56,18 @@ class Store extends Notifier<StoreState> {
   void add(Iterable<String> paths) {
     final known = {for (final b in state.books) b.path.toLowerCase()};
     final books = List<Book>.of(state.books);
+    final addedBooks = <Book>[];
     for (final path in paths) {
       if (_isIgnoredPath(path)) continue;
       final b = Book({'path': path});
       if (formats.contains(b.format) && known.add(path.toLowerCase())) {
         books.add(b);
+        addedBooks.add(b);
       }
     }
     state = state.copyWith(books: books);
     save();
+    unawaited(CoverService.preloadPdfCovers(addedBooks));
   }
 
   void removeBook(Book book) {
